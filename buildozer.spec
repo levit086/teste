@@ -1,5 +1,5 @@
 [app]
-title = Jogo de Labirinto
+title = Jogo
 package.name = jogolabirinto
 package.domain = org.labirinto
 source.dir = .
