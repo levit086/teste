@@ -1,15 +1,37 @@
-
 name: Gerar APK
 on: [push, workflow_dispatch]
 jobs:
   apk:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - run: cp jogo.py jogo.txt && chmod -R 777 .
-      - run: docker run --rm -v "$PWD":/home/user/hostcwd kivy/buildozer android debug
-      - uses: actions/upload-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Instalar ferramentas
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake autopoint gettext libtool libtool-bin libltdl-dev pkg-config cmake zlib1g-dev libncurses-dev libffi-dev libssl-dev
+          pip install buildozer==1.5.0 cython==0.29.37 setuptools
+      - name: Gerar APK
+        shell: bash
+        run: |
+          cp jogo.py jogo.txt
+          buildozer -v android debug 2>&1 | tee build.log
+      - name: Mostrar o erro
+        if: failure()
+        shell: bash
+        run: |
+          test -f build.log || exit 0
+          MSG=$( { grep -E 'Error|error:' build.log | tail -n 10; tail -n 20 build.log; } | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-200 | tail -c 3500 )
+          MSG=${MSG//\%/%25}
+          MSG=${MSG//$'\n'/%0A}
+          echo "::error title=Motivo do erro::$MSG"
+      - uses: actions/upload-artifact@v6
         with:
           name: apk
           path: bin/*.apk
- 
