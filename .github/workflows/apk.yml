@@ -1,0 +1,15 @@
+
+name: Gerar APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cp jogo.py jogo.txt && chmod -R 777 .
+      - run: docker run --rm -v "$PWD":/home/user/hostcwd kivy/buildozer android debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: bin/*.apk
+ 
