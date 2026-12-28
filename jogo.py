@@ -9,8 +9,12 @@ import pygame
 import pyglet
 import os
 import sys
-pygame.mixer.init(frequency=22050, size=-16, channels=1, buffer=512)
-pygame.mixer.set_num_channels(16)
+try:
+    pygame.mixer.init(frequency=22050, size=-16, channels=1, buffer=512)
+    pygame.mixer.set_num_channels(16)
+    AUDIO_ATIVO = True
+except pygame.error:
+    AUDIO_ATIVO = False
 
 janela = tk.Tk()
 janela.title("Jogo de Labirinto")
@@ -44,54 +48,144 @@ inimigo_linha, inimigo_coluna = 0, 0
 inimigo_inicio = (0, 0)
 mapa_base = []
 # --- SISTEMA DE EFEITOS SONOROS 8-BIT (SEM MÚSICA DE FUNDO) ---
+
+# --- SISTEMA DE ÁUDIO: 15 INSTRUMENTOS 8-BIT ---
+TAXA = 22050
+
+# Todas as notas de C1 a B7, calculadas a partir de A4 = 440 Hz
+_NOMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 NOTAS = {
-    "A2": 110, "A#2": 117, "B2": 123,
-    "C3": 131, "C#3": 139, "D3": 147, "D#3": 156, "E3": 165, "F3": 175, "F#3": 185, "G3": 196, "G#3": 208, "A3": 220, "A#3": 233, "B3": 247,
-    "C4": 262, "C#4": 277, "D4": 294, "D#4": 311, "E4": 330, "F4": 349, "F#4": 370, "G4": 392, "G#4": 415, "A4": 440, "A#4": 466, "B4": 494,
-    "C5": 523, "C#5": 554, "D5": 587, "D#5": 622, "E5": 659, "F5": 698, "F#5": 740, "G5": 784, "G#5": 831, "A5": 880, "A#5": 932, "B5": 988,
-    "C6": 1047, "C#6": 1109, "D6": 1175, "D#6": 1245, "E6": 1319, "F6": 1397, "F#6": 1480, "G6": 1568, "G#6": 1661, "A6": 1760, "A#6": 1865, "B6": 1976,
-    "PAUSA": 0
+    f"{nome}{oitava}": 440 * 2 ** ((oitava * 12 + i - 57) / 12)
+    for oitava in range(1, 8)
+    for i, nome in enumerate(_NOMES)
 }
 
-def gerar_wav_memoria(sequencia, volume=0.35, volume_ruido=1.0, overdrive=1.0):
-    taxa_amostragem = 22050
-    dados_audio = bytearray()
 
+# --- ONDAS BÁSICAS ---
+def pulso(p, largura=0.5):
+    return 1.0 if p % 1.0 < largura else -1.0
+
+
+def triangulo(p):
+    return round((4 * abs(p % 1.0 - 0.5) - 1) * 7.5) / 7.5  # em degraus, como no NES
+
+
+def serra(p):
+    return round((2 * (p % 1.0) - 1) * 7.5) / 7.5
+
+
+# --- INSTRUMENTOS ---
+PERCUSSAO = ("bumbo", "caixa", "chimbal", "tom", "prato")
+
+# nome: (onda, ataque em s, decaimento, vibrato, ganho)
+MELODICOS = {
+    # Sopro
+    "flauta":     (triangulo, 0.040, 0, 0.008, 1.00),
+    "clarinete":  (pulso, 0.025, 0, 0.000, 0.55),
+    "trompete":   (lambda p: pulso(p, 0.25), 0.012, 0, 0.004, 0.60),
+    "saxofone":   (lambda p: 0.6 * serra(p) + 0.4 * pulso(p, 0.3), 0.030, 0, 0.010, 0.70),
+    "tuba":       (lambda p: 0.8 * triangulo(p) + 0.2 * pulso(p), 0.060, 0, 0.000, 0.90),
+    # Corda
+    "violino":    (serra, 0.070, 0, 0.012, 0.65),
+    "violoncelo": (lambda p: 0.7 * serra(p) + 0.3 * triangulo(p / 2), 0.100, 0, 0.006, 0.75),
+    "violao":     (lambda p: pulso(p, 0.25), 0.002, 9, 0.000, 0.75),
+    "harpa":      (triangulo, 0.002, 6, 0.000, 1.00),
+    "baixo":      (lambda p: 0.75 * triangulo(p) + 0.25 * pulso(p), 0.003, 5, 0.000, 0.90),
+}
+
+
+def gerar_voz(instrumento, freq, total):
+    """Devolve as amostras (entre -1 e 1) de um instrumento tocando uma nota."""
+    amostras = []
+    fase = ruido = anterior = 0.0
+    for i in range(total):
+        t = i / TAXA
+        if instrumento == "bumbo":
+            fase += (45 + 130 * math.exp(-t * 30)) / TAXA
+            v = triangulo(fase) * math.exp(-t * 14)
+        elif instrumento == "caixa":
+            if i % 2 == 0:
+                ruido = random.uniform(-1, 1)
+            fase += 185 / TAXA
+            v = (0.75 * ruido + 0.25 * triangulo(fase)) * math.exp(-t * 18)
+        elif instrumento == "chimbal":
+            novo = random.choice((-1.0, 1.0))
+            v = (novo - anterior) * 0.5 * math.exp(-t * 60)
+            anterior = novo
+        elif instrumento == "tom":
+            fase += freq * (1 + 0.8 * math.exp(-t * 20)) / TAXA
+            v = triangulo(fase) * math.exp(-t * 9)
+        elif instrumento == "prato":
+            v = random.uniform(-1, 1) * math.exp(-t * 6)
+        else:
+            onda, ataque, queda, vibrato, ganho = MELODICOS[instrumento]
+            fase += freq * (1 + vibrato * math.sin(2 * math.pi * 6 * t)) / TAXA
+            v = onda(fase) * min(1.0, t / ataque) * math.exp(-t * queda) * ganho
+        amostras.append(v * min(1.0, (total - i) / 200))  # evita estalo no fim
+    return amostras
+
+
+def gerar_wav(sequencia, instrumento="trompete", ruido="caixa", volume=0.3):
+    """Cada voz pode ser: "C5", "flauta:C5", "bumbo", "RUIDO" ou "PAUSA".
+    Junte vozes com "+", por exemplo: "violino:E5+baixo:C3+bumbo".
+    """
+    dados = bytearray()
     for nota, duracao_ms in sequencia:
-        num_amostras = int(taxa_amostragem * (duracao_ms / 1000.0))
-        vozes = nota.split("+")  # "C5+E5" vira ["C5", "E5"]
+        total = int(TAXA * duracao_ms / 1000)
+        vozes = []
+        for voz in nota.split("+"):
+            if voz == "PAUSA":
+                continue
+            if voz == "RUIDO":
+                inst, n = ruido, "A2"
+            elif voz in PERCUSSAO:
+                inst, n = voz, "A2"
+            elif ":" in voz:
+                inst, n = voz.split(":")
+            else:
+                inst, n = instrumento, voz
+            vozes.append(gerar_voz(inst, NOTAS[n], total))
 
-        for i in range(num_amostras):
-            mistura = 0.0
-
-            for voz in vozes:
-                if voz == "RUIDO":
-                    sinal = random.uniform(-1.0, 1.0) * overdrive
-                    fade = 1.0 if i < num_amostras * 0.6 else 1.0 - ((i - num_amostras * 0.6) / (num_amostras * 0.4))
-                    ganho = volume_ruido
-                else:
-                    freq = NOTAS.get(voz, 0)  # PAUSA = 0, fica em silêncio
-                    sinal = math.sin(2 * math.pi * freq * i / taxa_amostragem) * overdrive
-                    fade = min(1.0, (num_amostras - i) / 200)
-                    ganho = volume
-
-                sinal = max(-1.0, min(1.0, sinal))  # distorção (hard clipping)
-                mistura += sinal * ganho * fade
-
-            # Divide pelo número de vozes para não estourar o volume
-            amostra = int(mistura / len(vozes) * 32767)
-            dados_audio.extend(struct.pack("<h", amostra))
+        for i in range(total):
+            mistura = sum(v[i] for v in vozes) / max(1, len(vozes))
+            amostra = max(-1.0, min(1.0, mistura * volume))
+            dados += struct.pack("<h", int(amostra * 32767))
 
     buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as wav_file:
-        wav_file.setnchannels(1)
-        wav_file.setsampwidth(2)
-        wav_file.setframerate(taxa_amostragem)
-        wav_file.writeframes(dados_audio)
+    with wave.open(buffer, "wb") as arquivo:
+        arquivo.setnchannels(1)
+        arquivo.setsampwidth(2)
+        arquivo.setframerate(TAXA)
+        arquivo.writeframes(dados)
     return buffer.getvalue()
-    
 
 
+# --- QUAL INSTRUMENTO CADA EFEITO DO JOGO USA ---
+# efeito: (instrumento das notas, percussão usada no "RUIDO", volume)
+ARRANJO = {
+    "moeda":    ("harpa", "chimbal", 0.35),
+    "tesouro":  ("trompete", "prato", 0.30),
+    "vida":     ("flauta", "chimbal", 0.35),
+    "dano":     ("saxofone", "caixa", 0.50),
+    "chave":    ("violao", "chimbal", 0.35),
+    "fase":     ("baixo", "bumbo", 0.45),
+    "gameover": ("violoncelo", "prato", 0.50),
+    "vitoria":  ("violino", "prato", 0.35),
+    "passo":    ("tom", "chimbal", 0.25),
+    "quebrar":  ("tom", "caixa", 0.50),
+    "fechar":   ("tuba", "bumbo", 0.50),
+    "queda":    ("tuba", "prato", 0.50),
+    "placa":    ("clarinete", "chimbal", 0.30),
+    "reliquia": ("harpa", "prato", 0.40),
+    "DUMMY!":   ("trompete", "saxofone", 0.35),
+}
+
+
+def gerar_todos(efeitos):
+    return {
+        nome: gerar_wav(seq, *ARRANJO.get(nome, ("trompete", "caixa", 0.3)))
+        for nome, seq in efeitos.items()
+    }
 
 EFEITOS = {
     "moeda": [("B4", 70), ("E5", 140)],
@@ -112,26 +206,26 @@ EFEITOS = {
     
 }
 
-WAV_EFEITOS = {
-    nome: gerar_wav_memoria(
-        seq,
-        volume=0.5 if nome in ("dano", "quebrar", "queda", "gameover") else 0.3,
-        overdrive=6.0 if nome in ("dano", "quebrar", "queda", "gameover") else 1.0
-    )
-    for nome, seq in EFEITOS.items()
-}
+WAV_EFEITOS = gerar_todos(EFEITOS)
 
-SONS = {
-    nome: pygame.mixer.Sound(file=io.BytesIO(wav))
-    for nome, wav in WAV_EFEITOS.items()
-}
+
+if AUDIO_ATIVO:
+    SONS = {
+        nome: pygame.mixer.Sound(file=io.BytesIO(wav))
+        for nome, wav in WAV_EFEITOS.items()
+    }
+else:
+    SONS = {}
+
+
 
 def tocar_efeito(nome):
+    if not AUDIO_ATIVO:
+        return
     som = SONS.get(nome)
     if som:
-        som.stop()  # se esse mesmo som já estiver tocando, recomeça
-        som.play()  # não trava o jogo e mistura com os outros
-
+        som.stop()
+        som.play()
 
 fases = [
     {
@@ -143,7 +237,7 @@ fases = [
         "Key": None,
         "mapa": [
             [".", ".", ".", ".", ".", ".", ".", ".", ".", ".", ".", ".", ".", "."],
-            [".", "1", "~", "~", "~", "~", "~", "~", "~", "~", "~", "~", "~", "."],
+            [".", "~", "~", "~", "~", "~", "~", "~", "~", "~", "~", "~", "~", "."],
             [".", "~", "~", "~", "~", "~", "~", "~", "~", "~", "~", "~", "~", "."],
             [".", "~", "~", "~", "~", "~", "~", "~", "~", "~", "~", "~", "~", "."],
             [".", "~", "~", "~", "~", "~", "~", "~", "~", "~", "~", "#", "#", "#"],
@@ -227,25 +321,45 @@ fases = [
         ]
     },
     {
-            "jogador": (4, 1),
-            "inimigo": None,
-            "placa": None,
-            "KeyL" : 1,
-            "KeyC" : 10,
-            "Key": "E",
-            "mapa": [
-                ["#", "#", "#", "#", "#", "#", "#", "#", "#", "#", "#", "#"],
-                ["#", "R", "-", "-", "-", "-", "-", "-", "-", "-", "-", "#"],
-                ["#", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "#"],
-                ["#", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "#"],
-                ["#", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "#"],
-                ["#", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "#"],
-                ["#", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "#"],
-                ["#", "!", "-", "1", "-", "-", "-", "-", "-", "-", "-", "#"],
-                ["#", "#", "#", "#", "#", "#", "#", "#", "#", "#", "#", "#"]
+        "jogador": (4, 1),
+        "inimigo": None,
+        "placa": None,
+        "KeyL" : 1,
+        "KeyC" : 9,
+        "Key": "-",
+        "mapa": [
+            ["#", "#", "#", "#", "#", "#", "#", "#", "#", "#", "#", "#"],
+            ["#", "R", "-", "-", "-", "-", "-", "-", "-", "#", "§", "#"],
+            ["#", "-", "-", "≈", "≈", "≈", "-", "-", "-", "#", "#", "#"],
+            ["#", "-", "-", "≈", "≈", "≈", "-", "-", "-", "-", "-", "#"],
+            ["#", "-", "-", "!", "§", "≈", "-", "-", "-", "#", "-", "#"],
+            ["#", "-", "-", "≈", "≈", "≈", "-", "-", "-", "#", "-", "#"],
+            ["#", "-", "-", "≈", "≈", "≈", "-", "-", "-", "#", "-", "#"],
+            ["#", "-", "-", "-", "-", "-", "-", "-", "-", "#", "E", "#"],
+            ["#", "#", "#", "#", "#", "#", "#", "#", "#", "#", "#", "#"]
                 
-            ]
-        }
+        ]
+    },
+    {
+        "jogador": (4, 1),
+        "inimigo": None,
+        "placa": None,
+        "KeyL" : 1,
+        "KeyC" : 10,
+        "Key": "E",
+        "mapa": [
+            ["#", "#", "#", "#", "#", "#", "#", "#", "#", "#", "#", "#"],
+            ["#", "R", "-", "-", "-", "-", "-", "-", "-", "-", "-", "#"],
+            ["#", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "#"],
+            ["#", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "#"],
+            ["#", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "#"],
+            ["#", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "#"],
+            ["#", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "#"],
+            ["#", "!", "-", "1", "-", "-", "-", "-", "-", "-", "-", "#"],
+            ["#", "#", "#", "#", "#", "#", "#", "#", "#", "#", "#", "#"]
+                
+        ]
+    },
 ]
 total_colecionaveis = sum(linha.count("§") for linha in fases[fase_atual]["mapa"])
 
@@ -279,6 +393,7 @@ placa_texto = tk.Label(
 placa_texto.pack(padx=20, pady=(20, 10))
 
 tela.tag_config("jogador", foreground="#1900FF")
+tela.tag_config("agua", foreground="#000075")
 tela.tag_config("perigo", foreground="#FF3333")
 tela.tag_config("tesouro", foreground="#FFD700")
 tela.tag_config("saida", foreground="#00FF37")
@@ -291,7 +406,7 @@ tela.tag_config("placa", foreground="#794E00")
 tela.tag_config("vazio", foreground="#2C2C2C")
 tela.tag_config("planta", foreground="#218D00", justify="center")
 tela.tag_config("mistico", foreground="#FFFAB4", justify="center")
-tela.tag_config("DBug", foreground="#000000",background="#FF00FF")
+tela.tag_config("DBug", foreground="#FF00FF",background="#000000")
 def atualizar_placar():
     monito.config(text=f"Sala: {fase_atual + 1} | Dinheiro: {dineiro} | Vida: {vida}| colecionaveis: {colecionaveis}/{total_colecionaveis}")
 
@@ -363,6 +478,8 @@ def atualizar_tela():
                 tela.insert(tk.END, char, "mistico")
             elif char in ("1","2","3","4","5","6","7","8","9"):
                 tela.insert(tk.END, char, "DBug")
+            elif char == "≈":
+                tela.insert(tk.END, char, "agua")
             else:
                 tela.insert(tk.END, char)
         tela.insert(tk.END, "\n")
@@ -409,7 +526,7 @@ def mover(d_linha, d_coluna):
     nova_linha = linha + d_linha
     nova_coluna = coluna + d_coluna
     
-    if mapa_base[nova_linha][nova_coluna] not in ("#", " ", "/"):
+    if mapa_base[nova_linha][nova_coluna] not in ("#", " ", "/","≈"):
         celula = mapa_base[nova_linha][nova_coluna]
 
         if celula == "$":
